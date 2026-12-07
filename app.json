@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "뭉냥",
+    "slug": "mungnyang",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light"
+  }
+}
