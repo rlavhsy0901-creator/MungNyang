@@ -22,6 +22,20 @@ npm run web -- --port 8081
 
 브라우저에서 `http://localhost:8081`을 엽니다. 모바일에서 개발하려면 `npm run start`로 Expo 개발 서버를 실행합니다. AI 서버를 설정하기 전에도 사진 없이 프로필을 등록하고 홈으로 이동할 수 있습니다.
 
+## 갤럭시 설치용 APK
+
+Expo 계정에 로그인하고 APK 빌드를 시작합니다. 처음 실행할 때는 EAS가 프로젝트 연결과 Android 서명 키 설정을 안내합니다.
+
+```sh
+npm ci
+npx eas-cli@latest login
+npx eas-cli@latest build --platform android --profile preview
+```
+
+빌드 완료 후 갤럭시에서 EAS 빌드 페이지의 APK 설치 링크를 엽니다. Android에 설치 권한 안내가 나오면 해당 앱을 통한 설치를 허용합니다. `preview` 프로필은 직접 설치할 APK를 만듭니다.
+
+프로필과 건강 기록은 설치한 앱에서 기기에 저장됩니다. AI 사진 변환을 APK에서도 쓰려면 빌드 환경의 `EXPO_PUBLIC_PROFILE_PHOTO_ORIGIN`에 휴대폰이 접속할 수 있는 HTTPS 서버 주소를 지정해야 합니다.
+
 ## AI 사진 서버 설정
 
 AI 사진 기능은 OpenAI 이미지 편집 API를 사용하므로 서버에 OpenAI API 키가 필요합니다.
