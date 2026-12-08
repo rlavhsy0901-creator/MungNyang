@@ -1,19 +1,72 @@
 # 뭉냥
 
-Expo SDK 54와 TypeScript로 시작한 반려생활 앱입니다. 첫 화면에서 반려동물의 이름을 등록하고 수정할 수 있습니다. 현재 프로필은 앱을 실행하는 동안 메모리에 저장됩니다.
+반려동물의 이름과 사진을 등록하고 홈에서 프로필을 확인하는 앱입니다. Expo SDK 54, React Native, TypeScript로 개발합니다.
+
+## 앱 사용 흐름
+
+1. **반려동물 등록**에서 이름과 종류(강아지·고양이·기타)를 입력합니다. 생일과 사진은 선택 사항입니다.
+2. 사진을 추가하려면 **사진 선택 → AI 사진 만들기**를 누릅니다. 사진은 AI 변환을 요청할 때만 OpenAI로 전송됩니다.
+3. 결과를 확인한 뒤 **프로필에 적용 → 저장**을 누릅니다. 사진을 추가하지 않은 경우 바로 **저장**할 수 있습니다.
+4. 저장이 완료되면 홈으로 이동합니다. 홈에서 이름, 종류, 생일과 사진을 확인합니다. **지도**에서 장소를 선택하면 네이버 지도 검색으로 연결되고, **설정**에서 반려동물 프로필을 수정할 수 있습니다.
+
+현재 반려동물 한 마리의 프로필을 같은 기기나 브라우저에 저장합니다. 프로필이 있으면 앱을 다시 열 때 홈으로 들어갑니다.
 
 ## 실행
 
+Node.js 20.19.4 이상과 npm이 필요합니다. 저장소 루트에서 실행하세요.
+
 ```sh
 npm ci
-npm run start
+npm run web -- --port 8081
 ```
 
-브라우저에서 실행하려면 `npm run web`을 사용합니다.
+브라우저에서 `http://localhost:8081`을 엽니다. 모바일에서 개발하려면 `npm run start`로 Expo 개발 서버를 실행합니다. AI 서버를 설정하기 전에도 사진 없이 프로필을 등록하고 홈으로 이동할 수 있습니다.
+
+## AI 사진 서버 설정
+
+AI 사진 기능은 OpenAI 이미지 편집 API를 사용하므로 서버에 OpenAI API 키가 필요합니다.
+
+1. 프로젝트 루트에 `.env.server.local`을 만들고 서버 설정을 입력합니다.
+
+   ```dotenv
+   OPENAI_API_KEY=여기에_실제_API_키
+   PROFILE_PHOTO_WEB_ORIGIN=http://localhost:8081
+   ```
+
+2. 프로젝트 루트의 `.env.local`에 앱이 연결할 주소를 입력합니다.
+
+   ```dotenv
+   EXPO_PUBLIC_PROFILE_PHOTO_ORIGIN=http://127.0.0.1:3001
+   ```
+
+3. 터미널 하나에서 사진 서버를 실행하고, 다른 터미널에서 앱을 실행합니다.
+
+   ```sh
+   node --env-file=.env.server.local server/profile-photos.mjs
+   ```
+
+   ```sh
+   npm run web -- --port 8081
+   ```
+
+기본 사진 서버는 `127.0.0.1:3001`에서 실행됩니다. 실제 휴대폰에서 테스트할 때는 `.env.server.local`의 `PROFILE_PHOTO_HOST`에 개발 컴퓨터의 LAN 주소를 지정하고, 앱의 API 주소도 해당 LAN 주소로 바꿉니다. 웹 개발 서버의 주소를 바꾸면 `PROFILE_PHOTO_WEB_ORIGIN`도 맞춰 주세요.
+
+두 환경 설정 파일은 Git에서 제외됩니다. API 키는 서버 설정에만 두세요. 사진 서버는 로컬 개발용이며, 공개 배포 시 사용자 인증과 계정별 생성 한도가 필요합니다.
+
+## 코드 위치
+
+| 파일 | 역할 |
+| --- | --- |
+| [App.tsx](App.tsx) | 프로필 등록·수정, 기기 저장, 홈 화면 |
+| [profilePhoto.ts](profilePhoto.ts) | 사진 변환 요청과 응답 처리 |
+| [server/profile-photos.mjs](server/profile-photos.mjs) | 사진 검증과 OpenAI 이미지 편집 API 호출 |
 
 ## 검사
 
 ```sh
 npm run typecheck
 npx expo export --platform web
+node --check server/profile-photos.mjs
 ```
+
+브라우저에서 프로필 등록 후 홈 이동, 새로고침 후 복원, 사진 미리보기·적용·저장을 확인했습니다. 사진 변환 흐름은 모의 API 응답으로 검증했습니다.
