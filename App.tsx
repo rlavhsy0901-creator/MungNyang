@@ -11,14 +11,18 @@ const speciesOptions = ['강아지', '고양이', '기타'] as const;
 const tabs = [
   { id: 'home', label: '홈', icon: '⌂' },
   { id: 'map', label: '지도', icon: '⌖' },
+  { id: 'health', label: '건강', icon: '♡' },
   { id: 'settings', label: '설정', icon: '⚙' },
 ] as const;
 
 type Tab = typeof tabs[number]['id'];
 type Species = typeof speciesOptions[number];
-type Profile = { name: string; species: Species; birthday: string; photo?: string };
+const healthCategories = ['예방접종', '병원 방문'] as const;
+type HealthCategory = typeof healthCategories[number];
+type HealthRecord = { date: string; category: HealthCategory; note: string };
+type Profile = { name: string; species: Species; birthday: string; photo?: string; healthRecords?: HealthRecord[] };
 
-function isValidBirthday(value: string) {
+function isValidPastDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + 'T00:00:00');
   if (!Number.isFinite(date.getTime()) || date > new Date()) return false;
@@ -58,6 +62,81 @@ function PlaceSearch() {
           </Pressable>
         ))}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+      </View>
+    </>
+  );
+}
+
+function HealthScreen({ records, onAdd }: {
+  records: HealthRecord[];
+  onAdd: (record: HealthRecord) => Promise<void>;
+}) {
+  const [category, setCategory] = useState<HealthCategory>('예방접종');
+  const [date, setDate] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    if (saving) return;
+    if (!isValidPastDate(date.trim())) {
+      setError('오늘까지의 실제 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await onAdd({ category, date: date.trim(), note: note.trim() });
+      setDate('');
+      setNote('');
+      Keyboard.dismiss();
+    } catch {
+      setError('건강 기록을 저장할 수 없어요. 다시 시도해 주세요.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <Text accessibilityRole="header" style={styles.homeHeading}>건강 기록</Text>
+      <View style={styles.card}>
+        <Text accessibilityRole="header" style={styles.cardTitle}>기록 추가</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel="기록 종류" style={styles.options}>
+          {healthCategories.map((option) => (
+            <Pressable key={option} accessibilityRole="radio" aria-checked={category === option}
+              disabled={saving} onPress={() => setCategory(option)}
+              style={[styles.option, category === option && styles.optionSelected]}>
+              <Text style={styles.optionText}>{option}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={styles.body}>날짜</Text>
+        <TextInput accessibilityLabel="기록 날짜" value={date} onChangeText={setDate}
+          placeholder="YYYY-MM-DD" placeholderTextColor="#626b5f" maxLength={10}
+          editable={!saving} style={styles.input} />
+        <Text style={styles.body}>메모 (선택)</Text>
+        <TextInput accessibilityLabel="메모 (선택)" value={note} onChangeText={setNote}
+          placeholder="예: 종합백신 2차 접종" placeholderTextColor="#626b5f" maxLength={200}
+          editable={!saving} style={styles.input} />
+        {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+        <Pressable accessibilityRole="button" onPress={submit} disabled={saving}
+          style={[styles.button, saving && styles.disabled]}>
+          <Text style={styles.buttonText}>{saving ? '저장 중…' : '건강 기록 저장'}</Text>
+        </Pressable>
+      </View>
+      <View style={styles.card}>
+        <Text accessibilityRole="header" style={styles.cardTitle}>지난 기록</Text>
+        {records.length === 0 && <Text style={styles.body}>아직 등록된 건강 기록이 없어요.</Text>}
+        {records.map((record, index) => ({ record, index }))
+          .sort((a, b) => b.record.date.localeCompare(a.record.date) || b.index - a.index)
+          .map(({ record, index }) => (
+            <View key={index} style={styles.healthEntry}>
+              <Text style={styles.optionText}>{record.category}</Text>
+              <Text style={styles.body}>{record.date}</Text>
+              {record.note ? <Text style={styles.body}>{record.note}</Text> : null}
+            </View>
+          ))}
       </View>
     </>
   );
@@ -174,7 +253,7 @@ function PetApp() {
     const cleanName = name.trim();
     const cleanBirthday = birthday.trim();
     if (saveInProgress.current || photoInProgress.current || !cleanName || !species) return;
-    if (cleanBirthday && !isValidBirthday(cleanBirthday)) {
+    if (cleanBirthday && !isValidPastDate(cleanBirthday)) {
       setError('오늘까지의 실제 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.');
       return;
     }
@@ -183,7 +262,7 @@ function PetApp() {
     setSaving(true);
     setError('');
     try {
-      const nextProfile = { name: cleanName, species, birthday: cleanBirthday, photo };
+      const nextProfile = { ...profile, name: cleanName, species, birthday: cleanBirthday, photo };
       await AsyncStorage.setItem(storageKey, JSON.stringify(nextProfile));
       setProfile(nextProfile);
       setTab('home');
@@ -194,6 +273,18 @@ function PetApp() {
     } finally {
       saveInProgress.current = false;
       setSaving(false);
+    }
+  }
+
+  async function addHealthRecord(record: HealthRecord) {
+    if (!profile || saveInProgress.current) throw new Error('Profile is busy');
+    saveInProgress.current = true;
+    try {
+      const nextProfile = { ...profile, healthRecords: [...(profile.healthRecords ?? []), record] };
+      await AsyncStorage.setItem(storageKey, JSON.stringify(nextProfile));
+      setProfile(nextProfile);
+    } finally {
+      saveInProgress.current = false;
     }
   }
 
@@ -211,6 +302,8 @@ function PetApp() {
             <Text style={styles.brand}>뭉냥</Text>
             {homeProfile && tab === 'map' ? (
               <PlaceSearch />
+            ) : homeProfile && tab === 'health' ? (
+              <HealthScreen records={homeProfile.healthRecords ?? []} onAdd={addHealthRecord} />
             ) : homeProfile && tab === 'settings' ? (
               <>
                 <Text accessibilityRole="header" style={styles.homeHeading}>설정</Text>
@@ -383,6 +476,7 @@ const styles = StyleSheet.create({
   tabIcon: { color: '#25392c', fontSize: 21, lineHeight: 24 },
   tabLabel: { color: '#25392c', fontSize: 12, fontWeight: '700' },
   menuRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, borderWidth: 1, borderColor: '#c8d3c6', borderRadius: 12 },
+  healthEntry: { borderTopWidth: 1, borderColor: '#dbdfd4', paddingTop: 12, gap: 4 },
   menuArrow: { color: '#4b594c', fontSize: 19 },
   homeHeading: { color: '#25392c', fontSize: 20, fontWeight: '700' },
   homeHero: { alignItems: 'flex-start' },
