@@ -4,6 +4,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import { Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { changeHealthRecords, healthCategories, isValidPastDate, makeHealthRecord, totalRecordedCost } from './healthRecords';
+import type { HealthCategory, HealthRecord } from './healthRecords';
 import { generateProfilePhoto, isProfilePhoto, maxPhotoBase64Length } from './profilePhoto';
 
 const storageKey = 'mungnyang:pet-profile';
@@ -17,19 +19,7 @@ const tabs = [
 
 type Tab = typeof tabs[number]['id'];
 type Species = typeof speciesOptions[number];
-const healthCategories = ['예방접종', '병원 방문'] as const;
-type HealthCategory = typeof healthCategories[number];
-type HealthRecord = { date: string; category: HealthCategory; note: string };
 type Profile = { name: string; species: Species; birthday: string; photo?: string; healthRecords?: HealthRecord[] };
-
-function isValidPastDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(value + 'T00:00:00');
-  if (!Number.isFinite(date.getTime()) || date > new Date()) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  return year > 0 && date.getFullYear() === year &&
-    date.getMonth() + 1 === month && date.getDate() === day;
-}
 
 function PlaceSearch() {
   const [area, setArea] = useState('');
@@ -67,41 +57,71 @@ function PlaceSearch() {
   );
 }
 
-function HealthScreen({ records, onAdd }: {
+function HealthScreen({ records, onChange, onEdit }: {
   records: HealthRecord[];
-  onAdd: (record: HealthRecord) => Promise<void>;
+  onChange: (index: number | null, record: HealthRecord | null) => Promise<void>;
+  onEdit: () => void;
 }) {
   const [category, setCategory] = useState<HealthCategory>('예방접종');
   const [date, setDate] = useState('');
   const [note, setNote] = useState('');
+  const [clinic, setClinic] = useState('');
+  const [diagnosis, setDiagnosis] = useState('');
+  const [cost, setCost] = useState('');
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [deleteIndex, setDeleteIndex] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
 
+  function resetForm() {
+    setEditingIndex(null); setDate(''); setNote(''); setClinic(''); setDiagnosis(''); setCost('');
+    setCategory('예방접종'); setDeleteIndex(null); setError('');
+  }
+  function edit(record: HealthRecord, index: number) {
+    if (busy.current) return;
+    setEditingIndex(index); setCategory(record.category); setDate(record.date); setNote(record.note);
+    setClinic(record.clinic ?? ''); setDiagnosis(record.diagnosis ?? ''); setCost(record.cost === undefined ? '' : String(record.cost));
+    setDeleteIndex(null); setError(''); onEdit();
+  }
   async function submit() {
-    if (saving) return;
-    if (!isValidPastDate(date.trim())) {
-      setError('오늘까지의 실제 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.');
+    if (busy.current) return;
+    let record: HealthRecord;
+    try {
+      record = makeHealthRecord({ category, date, note, clinic, diagnosis, cost });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '입력 정보를 확인해 주세요.');
       return;
     }
-    setSaving(true);
-    setError('');
+    busy.current = true; setSaving(true); setError('');
     try {
-      await onAdd({ category, date: date.trim(), note: note.trim() });
-      setDate('');
-      setNote('');
-      Keyboard.dismiss();
+      await onChange(editingIndex, record);
+      resetForm(); Keyboard.dismiss();
     } catch {
       setError('건강 기록을 저장할 수 없어요. 다시 시도해 주세요.');
-    } finally {
-      setSaving(false);
-    }
+    } finally { busy.current = false; setSaving(false); }
+  }
+  async function remove(index: number) {
+    if (busy.current) return;
+    busy.current = true; setSaving(true); setError('');
+    try {
+      await onChange(index, null);
+      resetForm();
+    } catch {
+      setError('기록을 삭제하지 못했어요. 다시 시도해 주세요.');
+    } finally { busy.current = false; setSaving(false); }
   }
 
   return (
     <>
       <Text accessibilityRole="header" style={styles.homeHeading}>건강 기록</Text>
       <View style={styles.card}>
-        <Text accessibilityRole="header" style={styles.cardTitle}>기록 추가</Text>
+        <Text accessibilityRole="header" style={styles.cardTitle}>기록된 의료비 합계</Text>
+        <Text style={styles.petName}>{totalRecordedCost(records).toLocaleString('ko-KR')}원</Text>
+        <Text style={styles.body}>보호자가 직접 등록한 정보이며 병원의 확인을 받은 진료기록은 아니에요. 현재 기기에만 저장됩니다.</Text>
+      </View>
+      <View style={styles.card}>
+        <Text accessibilityRole="header" style={styles.cardTitle}>{editingIndex === null ? '기록 추가' : '기록 수정'}</Text>
         <View accessibilityRole="radiogroup" accessibilityLabel="기록 종류" style={styles.options}>
           {healthCategories.map((option) => (
             <Pressable key={option} accessibilityRole="radio" aria-checked={category === option}
@@ -115,15 +135,27 @@ function HealthScreen({ records, onAdd }: {
         <TextInput accessibilityLabel="기록 날짜" value={date} onChangeText={setDate}
           placeholder="YYYY-MM-DD" placeholderTextColor="#626b5f" maxLength={10}
           editable={!saving} style={styles.input} />
-        <Text style={styles.body}>메모 (선택)</Text>
-        <TextInput accessibilityLabel="메모 (선택)" value={note} onChangeText={setNote}
-          placeholder="예: 종합백신 2차 접종" placeholderTextColor="#626b5f" maxLength={200}
-          editable={!saving} style={styles.input} />
+        <Text style={styles.body}>동물병원 (선택)</Text>
+        <TextInput accessibilityLabel="동물병원" value={clinic} onChangeText={setClinic}
+          placeholder="병원명" placeholderTextColor="#626b5f" maxLength={80} editable={!saving} style={styles.input} />
+        <Text style={styles.body}>진단명 또는 접종명 (선택)</Text>
+        <TextInput accessibilityLabel="진단명 또는 접종명" value={diagnosis} onChangeText={setDiagnosis}
+          placeholder="병원에서 안내받은 내용" placeholderTextColor="#626b5f" maxLength={120} editable={!saving} style={styles.input} />
+        <Text style={styles.body}>진료비 (원, 선택)</Text>
+        <TextInput accessibilityLabel="진료비" value={cost} onChangeText={setCost} keyboardType="numeric"
+          placeholder="예: 35000" placeholderTextColor="#626b5f" maxLength={9} editable={!saving} style={styles.input} />
+        <Text style={styles.body}>진료·처방 메모 (선택)</Text>
+        <TextInput accessibilityLabel="진료 및 처방 메모" value={note} onChangeText={setNote}
+          placeholder="진료 내용, 처방받은 약 등" placeholderTextColor="#626b5f" maxLength={500}
+          editable={!saving} multiline style={[styles.input, { minHeight: 80, paddingVertical: 12, textAlignVertical: 'top' }]} />
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         <Pressable accessibilityRole="button" onPress={submit} disabled={saving}
           style={[styles.button, saving && styles.disabled]}>
-          <Text style={styles.buttonText}>{saving ? '저장 중…' : '건강 기록 저장'}</Text>
+          <Text style={styles.buttonText}>{saving ? '저장 중…' : editingIndex === null ? '건강 기록 저장' : '수정 내용 저장'}</Text>
         </Pressable>
+        {editingIndex !== null && <Pressable accessibilityRole="button" disabled={saving} onPress={resetForm} style={styles.cancel}>
+          <Text style={styles.cancelText}>수정 취소</Text>
+        </Pressable>}
       </View>
       <View style={styles.card}>
         <Text accessibilityRole="header" style={styles.cardTitle}>지난 기록</Text>
@@ -134,7 +166,20 @@ function HealthScreen({ records, onAdd }: {
             <View key={index} style={styles.healthEntry}>
               <Text style={styles.optionText}>{record.category}</Text>
               <Text style={styles.body}>{record.date}</Text>
+              {record.clinic ? <Text style={styles.body}>병원: {record.clinic}</Text> : null}
+              {record.diagnosis ? <Text style={styles.body}>진단·접종: {record.diagnosis}</Text> : null}
+              {record.cost !== undefined ? <Text style={styles.body}>진료비: {record.cost.toLocaleString('ko-KR')}원</Text> : null}
               {record.note ? <Text style={styles.body}>{record.note}</Text> : null}
+              {deleteIndex === index ? <>
+                <Text style={styles.error}>이 기록을 삭제할까요?</Text>
+                <View style={styles.options}>
+                  <Pressable accessibilityRole="button" disabled={saving} onPress={() => remove(index)} style={styles.option}><Text style={styles.error}>삭제 확인</Text></Pressable>
+                  <Pressable accessibilityRole="button" disabled={saving} onPress={() => setDeleteIndex(null)} style={styles.option}><Text style={styles.optionText}>취소</Text></Pressable>
+                </View>
+              </> : <View style={styles.options}>
+                <Pressable accessibilityRole="button" accessibilityLabel={record.date + ' 기록 수정'} disabled={saving} onPress={() => edit(record, index)} style={styles.option}><Text style={styles.optionText}>수정</Text></Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={record.date + ' 기록 삭제'} disabled={saving} onPress={() => setDeleteIndex(index)} style={styles.option}><Text style={styles.error}>삭제</Text></Pressable>
+              </View>}
             </View>
           ))}
       </View>
@@ -144,6 +189,7 @@ function HealthScreen({ records, onAdd }: {
 
 function PetApp() {
   const [tab, setTab] = useState<Tab>('home');
+  const scrollRef = useRef<ScrollView>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [name, setName] = useState('');
   const [species, setSpecies] = useState<Species | null>(null);
@@ -276,11 +322,11 @@ function PetApp() {
     }
   }
 
-  async function addHealthRecord(record: HealthRecord) {
+  async function updateHealthRecord(index: number | null, record: HealthRecord | null) {
     if (!profile || saveInProgress.current) throw new Error('Profile is busy');
     saveInProgress.current = true;
     try {
-      const nextProfile = { ...profile, healthRecords: [...(profile.healthRecords ?? []), record] };
+      const nextProfile = { ...profile, healthRecords: changeHealthRecords(profile.healthRecords ?? [], index, record) };
       await AsyncStorage.setItem(storageKey, JSON.stringify(nextProfile));
       setProfile(nextProfile);
     } finally {
@@ -296,14 +342,14 @@ function PetApp() {
     <SafeAreaView style={styles.screen}>
       <StatusBar style="dark" />
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView key={screen} contentContainerStyle={[styles.scroll, homeProfile && styles.homeScroll]}
+        <ScrollView ref={scrollRef} key={screen} contentContainerStyle={[styles.scroll, homeProfile && styles.homeScroll]}
           keyboardShouldPersistTaps="handled">
           <View style={styles.content}>
             <Text style={styles.brand}>뭉냥</Text>
             {homeProfile && tab === 'map' ? (
               <PlaceSearch />
             ) : homeProfile && tab === 'health' ? (
-              <HealthScreen records={homeProfile.healthRecords ?? []} onAdd={addHealthRecord} />
+              <HealthScreen records={homeProfile.healthRecords ?? []} onChange={updateHealthRecord} onEdit={() => scrollRef.current?.scrollTo({ y: 0, animated: true })} />
             ) : homeProfile && tab === 'settings' ? (
               <>
                 <Text accessibilityRole="header" style={styles.homeHeading}>설정</Text>
