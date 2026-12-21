@@ -8,8 +8,8 @@ import { changeHealthRecords, healthCategories, isValidPastDate, makeHealthRecor
 import type { HealthCategory, HealthRecord } from './healthRecords';
 import { generateProfilePhoto, isProfilePhoto, maxPhotoBase64Length } from './profilePhoto';
 
-const storageKey = 'mungnyang:pet-profile';
-const speciesOptions = ['강아지', '고양이', '기타'] as const;
+import { loadPetStore, makePetDetails, newPetId, savePet, selectPet, speciesOptions, sexOptions, neuterOptions } from './petProfiles';
+import type { Pet, PetStore, Species, Sex, Neuter } from './petProfiles';
 const tabs = [
   { id: 'home', label: '홈', icon: '⌂' },
   { id: 'map', label: '지도', icon: '⌖' },
@@ -18,8 +18,7 @@ const tabs = [
 ] as const;
 
 type Tab = typeof tabs[number]['id'];
-type Species = typeof speciesOptions[number];
-type Profile = { name: string; species: Species; birthday: string; photo?: string; healthRecords?: HealthRecord[] };
+
 
 function PlaceSearch() {
   const [area, setArea] = useState('');
@@ -190,7 +189,16 @@ function HealthScreen({ records, onChange, onEdit }: {
 function PetApp() {
   const [tab, setTab] = useState<Tab>('home');
   const scrollRef = useRef<ScrollView>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [petStore, setPetStore] = useState<PetStore>({ pets: [], activeId: null });
+  const profile = petStore.pets.find(pet => pet.id === petStore.activeId) ?? null;
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [breed, setBreed] = useState('');
+  const [sex, setSex] = useState<Sex>();
+  const [weight, setWeight] = useState('');
+  const [neutered, setNeutered] = useState<Neuter>();
+  const [allergies, setAllergies] = useState('');
+  const [conditions, setConditions] = useState('');
+  const [switchError, setSwitchError] = useState('');
   const [name, setName] = useState('');
   const [species, setSpecies] = useState<Species | null>(null);
   const [birthday, setBirthday] = useState('');
@@ -212,15 +220,10 @@ function PetApp() {
     let active = true;
     async function loadProfile() {
       try {
-        const stored = await AsyncStorage.getItem(storageKey);
-        const saved = stored === null ? null : JSON.parse(stored);
-        if (saved !== null && (
-          typeof saved.name !== 'string' || !saved.name.trim() ||
-          !speciesOptions.includes(saved.species) || typeof saved.birthday !== 'string'
-        )) {
-          throw new Error('Invalid saved profile');
-        }
-        if (active) setProfile(saved && { ...saved, photo: isProfilePhoto(saved.photo) ? saved.photo : undefined });
+        const saved = await loadPetStore(AsyncStorage);
+        if (active) setPetStore({ ...saved, pets: saved.pets.map(pet => ({
+          ...pet, photo: isProfilePhoto(pet.photo) ? pet.photo : undefined
+        })) });
       } catch {
         if (active) setLoadError(true);
       } finally {
@@ -231,16 +234,37 @@ function PetApp() {
     return () => { active = false; };
   }, [loadAttempt]);
 
-  function startEditing() {
-    setName(profile?.name ?? '');
-    setSpecies(profile?.species ?? null);
-    setBirthday(profile?.birthday ?? '');
-    setPhoto(profile?.photo);
+  function openEditor(pet: Pet | null) {
+    if (saveInProgress.current || photoInProgress.current) return;
+    setEditingId(pet?.id ?? null);
+    setName(pet?.name ?? '');
+    setSpecies(pet?.species ?? null);
+    setBirthday(pet?.birthday ?? '');
+    setPhoto(pet?.photo);
+    setBreed(pet?.breed ?? '');
+    setSex(pet?.sex);
+    setWeight(pet?.weight === undefined ? '' : String(pet.weight));
+    setNeutered(pet?.neutered);
+    setAllergies(pet?.allergies ?? '');
+    setConditions(pet?.conditions ?? '');
     setSource(undefined);
     setPreview(undefined);
     setPhotoError('');
     setError('');
     setEditing(true);
+  }
+
+  function startEditing() { openEditor(profile); }
+  function startAdding() { openEditor(null); }
+
+  async function switchPet(id: string) {
+    if (saveInProgress.current || photoInProgress.current || id === petStore.activeId) return;
+    saveInProgress.current = true; setSaving(true); setSwitchError('');
+    try {
+      setPetStore(await selectPet(AsyncStorage, petStore, id));
+    } catch {
+      setSwitchError('반려동물을 전환하지 못했어요. 다시 시도해 주세요.');
+    } finally { saveInProgress.current = false; setSaving(false); }
   }
 
   async function choosePhoto() {
@@ -308,14 +332,18 @@ function PetApp() {
     setSaving(true);
     setError('');
     try {
-      const nextProfile = { ...profile, name: cleanName, species, birthday: cleanBirthday, photo };
-      await AsyncStorage.setItem(storageKey, JSON.stringify(nextProfile));
-      setProfile(nextProfile);
+      const details = makePetDetails({ breed, sex, weight, neutered, allergies, conditions });
+      const original = petStore.pets.find(pet => pet.id === editingId);
+      if (editingId !== null && !original) throw new Error('수정할 반려동물을 찾을 수 없어요.');
+      const nextProfile: Pet = { ...original, ...details, id: original?.id ?? newPetId(petStore), name: cleanName, species, birthday: cleanBirthday, photo };
+      setPetStore(await savePet(AsyncStorage, petStore, nextProfile));
       setTab('home');
       Keyboard.dismiss();
       closeEditor();
-    } catch {
-      setError('프로필을 저장할 수 없어요. 다시 시도해 주세요.');
+    } catch (cause) {
+      if (cause instanceof Error && /체중|상세 정보|성별 선택|중성화 여부|저장 용량|수정할 반려동물/.test(cause.message)) {
+        setError(cause.message);
+      } else setError('프로필을 저장할 수 없어요. 저장 공간을 확인하고 다시 시도해 주세요.');
     } finally {
       saveInProgress.current = false;
       setSaving(false);
@@ -324,13 +352,12 @@ function PetApp() {
 
   async function updateHealthRecord(index: number | null, record: HealthRecord | null) {
     if (!profile || saveInProgress.current) throw new Error('Profile is busy');
-    saveInProgress.current = true;
+    saveInProgress.current = true; setSaving(true);
     try {
       const nextProfile = { ...profile, healthRecords: changeHealthRecords(profile.healthRecords ?? [], index, record) };
-      await AsyncStorage.setItem(storageKey, JSON.stringify(nextProfile));
-      setProfile(nextProfile);
+      setPetStore(await savePet(AsyncStorage, petStore, nextProfile));
     } finally {
-      saveInProgress.current = false;
+      saveInProgress.current = false; setSaving(false);
     }
   }
 
@@ -346,10 +373,31 @@ function PetApp() {
           keyboardShouldPersistTaps="handled">
           <View style={styles.content}>
             <Text style={styles.brand}>뭉냥</Text>
+            {homeProfile && (tab === 'home' || tab === 'settings') && (
+              <View style={styles.card}>
+                <Text accessibilityRole="header" style={styles.cardTitle}>반려동물 선택</Text>
+                <View accessibilityRole="radiogroup" accessibilityLabel="등록된 반려동물" style={styles.options}>
+                  {petStore.pets.map(pet => (
+                    <Pressable key={pet.id} accessibilityRole="radio" accessibilityState={{ checked: pet.id === homeProfile.id, disabled: saving }}
+                      disabled={saving} onPress={() => switchPet(pet.id)}
+                      style={[styles.option, pet.id === homeProfile.id && styles.optionSelected]}>
+                      <Text style={styles.optionText}>{pet.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable accessibilityRole="button" disabled={saving} onPress={startAdding} style={styles.menuRow}>
+                  <Text style={styles.optionText}>+ 반려동물 추가</Text>
+                </Pressable>
+                {switchError ? <Text accessibilityRole="alert" style={styles.error}>{switchError}</Text> : null}
+              </View>
+            )}
             {homeProfile && tab === 'map' ? (
               <PlaceSearch />
             ) : homeProfile && tab === 'health' ? (
-              <HealthScreen records={homeProfile.healthRecords ?? []} onChange={updateHealthRecord} onEdit={() => scrollRef.current?.scrollTo({ y: 0, animated: true })} />
+              <>
+                <Text style={styles.petName}>{homeProfile.name}의 건강관리</Text>
+                <HealthScreen key={homeProfile.id} records={homeProfile.healthRecords ?? []} onChange={updateHealthRecord} onEdit={() => scrollRef.current?.scrollTo({ y: 0, animated: true })} />
+              </>
             ) : homeProfile && tab === 'settings' ? (
               <>
                 <Text accessibilityRole="header" style={styles.homeHeading}>설정</Text>
@@ -380,10 +428,16 @@ function PetApp() {
                   <Text accessibilityRole="header" style={styles.cardTitle}>내 반려동물</Text>
                   <View style={styles.details}>
                     <Text style={styles.petName}>{homeProfile.name}</Text>
-                    <Text style={styles.body}>{homeProfile.species}</Text>
+                    <Text style={styles.body}>{[homeProfile.species, homeProfile.breed, homeProfile.sex].filter(Boolean).join(' · ')}</Text>
+                    {homeProfile.weight !== undefined ? <Text style={styles.body}>체중 {homeProfile.weight} kg</Text> : null}
+                    {homeProfile.neutered ? <Text style={styles.body}>중성화 {homeProfile.neutered}</Text> : null}
                     {homeProfile.birthday ? <Text style={styles.body}>생일 {homeProfile.birthday}</Text> : null}
                   </View>
-                  <Pressable accessibilityRole="button" onPress={startEditing} style={styles.button}>
+                  {homeProfile.allergies || homeProfile.conditions ? <View style={styles.healthEntry}>
+                    {homeProfile.allergies ? <Text style={styles.body}>알레르기: {homeProfile.allergies}</Text> : null}
+                    {homeProfile.conditions ? <Text style={styles.body}>기저질환: {homeProfile.conditions}</Text> : null}
+                  </View> : null}
+                  <Pressable accessibilityRole="button" disabled={saving} onPress={startEditing} style={styles.button}>
                     <Text style={styles.buttonText}>프로필 수정</Text>
                   </Pressable>
                 </View>
@@ -391,7 +445,7 @@ function PetApp() {
             ) : (
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.cardTitle}>
-                  {editing && profile ? '반려동물 프로필 수정' : '반려동물 프로필 만들기'}
+                  {editing && editingId !== null ? '반려동물 프로필 수정' : '반려동물 프로필 만들기'}
                 </Text>
                 {loading ? (
                   <Text style={styles.body}>프로필을 불러오는 중…</Text>
@@ -428,6 +482,26 @@ function PetApp() {
                       onChangeText={(value) => { setBirthday(value); setError(''); }}
                       placeholder="YYYY-MM-DD" placeholderTextColor="#626b5f" maxLength={10}
                       editable={!saving} style={styles.input} />
+                    <Text style={styles.body}>품종 (선택)</Text>
+                    <TextInput accessibilityLabel="품종" value={breed} onChangeText={setBreed} placeholder="예: 말티즈" placeholderTextColor="#626b5f" maxLength={60} editable={!saving} style={styles.input} />
+                    <Text style={styles.body}>성별 (선택)</Text>
+                    <View accessibilityRole="radiogroup" accessibilityLabel="성별" style={styles.options}>
+                      {sexOptions.map(option => <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: sex === option, disabled: saving }} disabled={saving} onPress={() => setSex(sex === option ? undefined : option)} style={[styles.option, sex === option && styles.optionSelected]}>
+                        <Text style={styles.optionText}>{option}</Text>
+                      </Pressable>)}
+                    </View>
+                    <Text style={styles.body}>체중 (kg, 선택)</Text>
+                    <TextInput accessibilityLabel="체중 kg" value={weight} onChangeText={setWeight} keyboardType="decimal-pad" placeholder="예: 4.2" placeholderTextColor="#626b5f" maxLength={6} editable={!saving} style={styles.input} />
+                    <Text style={styles.body}>중성화 여부 (선택)</Text>
+                    <View accessibilityRole="radiogroup" accessibilityLabel="중성화 여부" style={styles.options}>
+                      {neuterOptions.map(option => <Pressable key={option} accessibilityRole="radio" accessibilityState={{ checked: neutered === option, disabled: saving }} disabled={saving} onPress={() => setNeutered(neutered === option ? undefined : option)} style={[styles.option, neutered === option && styles.optionSelected]}>
+                        <Text style={styles.optionText}>{option}</Text>
+                      </Pressable>)}
+                    </View>
+                    <Text style={styles.body}>알레르기 (선택)</Text>
+                    <TextInput accessibilityLabel="알레르기" value={allergies} onChangeText={setAllergies} placeholder="보호자가 알고 있는 알레르기" placeholderTextColor="#626b5f" maxLength={300} editable={!saving} multiline style={[styles.input, { minHeight: 64, paddingVertical: 10 }]} />
+                    <Text style={styles.body}>기저질환 (선택)</Text>
+                    <TextInput accessibilityLabel="기저질환" value={conditions} onChangeText={setConditions} placeholder="병원에서 안내받은 질환 등" placeholderTextColor="#626b5f" maxLength={300} editable={!saving} multiline style={[styles.input, { minHeight: 64, paddingVertical: 10 }]} />
                     <View style={styles.photoSection}>
                       <Text style={styles.cardTitle}>프로필 사진 (선택)</Text>
                       {photo && (
@@ -496,7 +570,7 @@ function PetApp() {
             {tabs.map((item) => (
               <Pressable key={item.id} accessibilityRole="tab" accessibilityLabel={item.label}
                 aria-selected={tab === item.id}
-                onPress={() => setTab(item.id)} style={[styles.tab, tab === item.id && styles.tabSelected]}>
+                disabled={saving} onPress={() => { if (!saveInProgress.current) setTab(item.id); }} style={[styles.tab, tab === item.id && styles.tabSelected]}>
                 <Text style={styles.tabIcon} accessible={false}>{item.icon}</Text>
                 <Text style={styles.tabLabel}>{item.label}</Text>
               </Pressable>
